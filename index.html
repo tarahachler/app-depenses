@@ -4,8 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Dépenses</title>
-<meta name="claude:search" content="Carnet de dépenses pour téléphone. On tape un montant, on touche une catégorie et c’est enregistré. Affiche ce qui reste à dépenser cette semaine, le bilan du mois par catégorie, et retrouve les oublis en comparant avec la banque. Le bilan se copie vers Notion. Aussi appelé suivi de budget ou expense tracker.">
 <meta name="theme-color" content="#E9DEC9">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Dépenses">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Dongle&family=Imperial+Script&family=Instrument+Serif&family=Jersey+10&family=Manufacturing+Consent&family=Oi&family=Squada+One&display=swap" rel="stylesheet">
@@ -114,6 +119,9 @@ h3{font-size:1rem;margin:1.8rem 0 .5rem}
   <div class="top"><h2>Réglages</h2><button class="link" id="cX">Fermer</button></div>
   <label class="f" for="bud" id="budL"></label><input class="in" id="bud" inputmode="decimal" autocomplete="off" placeholder="Ex. : 600">
   <p class="sub" style="margin-top:.4rem">C’est le montant « disponible » calculé dans Notion : revenu, moins charges fixes, moins ce que tu mets de côté. Si tu commences en cours de mois, mets ce qu’il te reste. Il sert aussi pour les mois suivants, jusqu’à ce que tu le changes.</p>
+  <div class="box"><h3>Sauvegarde</h3><p class="sub">Tes dépenses sont enregistrées uniquement sur cet appareil. Garde une copie de temps en temps, par exemple dans Fichiers.</p>
+    <div class="acts"><button class="btn p" id="bkS">Sauvegarder</button><button class="btn" id="bkR">Restaurer</button></div>
+    <input type="file" id="bkF" accept=".json,application/json" hidden><p class="sub" id="bkT" role="status" style="margin-top:.7rem"></p></div>
   <h3>Catégories</h3><div id="ce"></div><button class="btn" id="cAdd">Ajouter une catégorie</button>
   <p class="sub" style="margin-top:.5rem">Les dépenses d’une catégorie supprimée passent dans Divers.</p>
   <h3>Couleurs</h3><div id="cols"></div><button class="btn" id="inv">Inverser les deux couleurs</button>
@@ -159,7 +167,7 @@ const put=(id,o)=>{L.items[id]=o;L.out[id]=Date.now()+Math.random();store();flus
 const del=id=>{delete L.items[id];L.out[id]=Date.now()+Math.random();store();flush()};
 const setS=(k,v)=>{L.set[k]=v;L.outSet[k]=Date.now()+Math.random();store();flush()};
 async function flush(){
-  sync();if(!col||busy)return;busy=true;
+  if(state==="local"){L.out={};L.outSet={};store()}sync();if(!col||busy)return;busy=true;
   try{
     for(let ids;(ids=Object.keys(L.out)).length;){
       const id=ids[0],v=L.out[id],o=L.items[id];
@@ -178,11 +186,11 @@ async function flush(){
 }
 function sync(){
   const n=Object.keys(L.out).length+Object.keys(L.outSet).length;
-  const t=state==="local"?"Enregistré sur cet appareil uniquement":state==="err"&&n?"Enregistré sur l’appareil, synchronisation en attente":"";
+  const t=state==="local"?(needBk()?"Pense à sauvegarder tes dépenses, dans Réglages":""):state==="err"&&n?"Enregistré sur l’appareil, synchronisation en attente":"";
   $("#sync").textContent=t;$("#sync").hidden=!t;
 }
 async function connect(){
-  if(!window.claude?.use){state="local";return sync()}
+  if(!window.claude?.use){state="local";L.out={};L.outSet={};store();return sync()}
   try{
     const[db,user]=await Promise.all([claude.use("db"),claude.use("user")]),id=db&&user&&await user.id();
     if(!id){state="local";return sync()}
@@ -353,7 +361,7 @@ $("#bX").onclick=()=>{$("#bk").hidden=true};
 /* ---------- Réglages ---------- */
 function openC(){
   const m=today().slice(0,7),b=budget(m);$("#budL").textContent=`À dépenser librement en ${mName(m).toLowerCase()} (CHF)`;$("#bud").value=b===null?"":plain(b);
-  drawCE();drawLook();$("#conf").hidden=false;$("#conf").scrollTop=0;
+  drawCE();drawLook();bkInfo();$("#conf").hidden=false;$("#conf").scrollTop=0;
 }
 $("#openC").onclick=openC;
 function saveBud(){const v=num($("#bud").value),m=today().slice(0,7);if(v>=0&&v!==budget(m))setS("budgets",{...(L.set.budgets||{}),[m]:v})}
@@ -373,6 +381,40 @@ $("#cols").onclick=e=>{const b=e.target.closest(".sw");if(b){setS("inv",inv());s
 $("#inv").onclick=()=>{setS("inv",!inv());paint();drawLook()};
 $("#fonts").onclick=e=>{const b=e.target.closest(".ft");if(b){setS("font",b.dataset.f);paint();drawLook()}};
 
+/* ---------- Sauvegarde ---------- */
+// Rappel si des dépenses existent et que la dernière copie (ou la première dépense) a plus de 30 jours.
+function needBk(){const t=Object.values(L.items).map(i=>i.t||Date.now());return t.length>0&&Date.now()-(L.bk||Math.min(...t))>30*864e5}
+function bkInfo(){$("#bkT").textContent=L.bk?"Dernière sauvegarde : "+new Date(L.bk).toLocaleDateString("fr-CH",{day:"numeric",month:"long",year:"numeric"}):"Aucune sauvegarde pour l’instant."}
+$("#bkS").onclick=async()=>{
+  saveBud();
+  const txt=JSON.stringify({app:"depenses",v:1,items:L.items,set:L.set}),name="depenses-sauvegarde-"+today()+".json";
+  const file=new File([txt],name,{type:"application/json"});
+  try{
+    if(matchMedia("(pointer:coarse)").matches&&navigator.canShare?.({files:[file]}))await navigator.share({files:[file]});
+    else{const a=document.createElement("a");a.href=URL.createObjectURL(file);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+    L.bk=Date.now();store();bkInfo();sync();
+  }catch(e){$("#bkT").textContent=e.name==="AbortError"?"Sauvegarde annulée.":"La sauvegarde n’a pas marché. Réessaie."}
+};
+$("#bkR").onclick=()=>$("#bkF").click();
+$("#bkF").onchange=async e=>{
+  const f=e.target.files[0];e.target.value="";if(!f)return;
+  try{
+    const b=JSON.parse(await f.text());if(b.app!=="depenses"||typeof b.items!=="object")throw 0;
+    let n=0;
+    for(const[id,i]of Object.entries(b.items)){
+      if(!/^[\w-]{1,40}$/.test(id)||!Number.isInteger(i.a)||i.a<=0||!/^\d{4}-\d\d-\d\d$/.test(i.d))continue;
+      L.items[id]={a:i.a,c:String(i.c),d:i.d,n:String(i.n||"").slice(0,80),t:+i.t||Date.now()};n++;
+    }
+    const s=b.set||{},o={};
+    if(Array.isArray(s.cats)&&s.cats.every(c=>Array.isArray(c)&&c.length===2))o.cats=s.cats.map(c=>c.map(String));
+    if(s.budgets&&typeof s.budgets==="object"){o.budgets={};for(const k in s.budgets)if(/^\d{4}-\d\d$/.test(k)&&Number.isFinite(s.budgets[k]))o.budgets[k]=s.budgets[k]}
+    for(const k of["theme","font"])if(typeof s[k]==="string")o[k]=s[k];
+    if(typeof s.inv==="boolean")o.inv=s.inv;if(Number.isFinite(s.fixe))o.fixe=s.fixe;
+    Object.assign(L.set,o);store();paint();openC();draw();
+    $("#bkT").textContent=n>1?n+" dépenses restaurées.":n+" dépense restaurée.";
+  }catch(x){$("#bkT").textContent="Ce fichier n’est pas une sauvegarde de l’app."}
+};
+
 /* ---------- Démarrage ---------- */
 function draw(){drawHome();if(!$("#mois").hidden&&!$("#tri").contains(document.activeElement))drawM();else if(!$("#mois").hidden){document.activeElement.blur();drawM()}}
 mq.addEventListener("change",paint);
@@ -381,7 +423,8 @@ addEventListener("storage",e=>{if(e.key===K&&e.newValue){try{L=JSON.parse(e.newV
 addEventListener("online",flush);
 const hot=window.claude?.hot;hot?.snapshot?.(()=>({amt}));
 const start=d=>{if(d?.amt){amt=d.amt;drawAmt()}};hot?.ready?hot.ready(start):start(hot?.data);
-window.__week=week;
+navigator.storage?.persist?.().catch(()=>{});
+if("serviceWorker"in navigator&&location.protocol==="https:")navigator.serviceWorker.register("sw.js").catch(()=>{});
 paint();drawAmt();draw();connect();
 }
 </script>
